@@ -206,9 +206,13 @@ class GarminViewerApp:
 
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
 
+        # ─── Login + Local side by side ─────────────────────────────────
+        side_by_side = ttk.Frame(frame)
+        side_by_side.pack(fill=tk.X, padx=5, pady=10)
+
         # ─── Garmin Connect Login ───────────────────────────────────────
-        login_frame = ttk.LabelFrame(frame, text="Garmin Connect Login")
-        login_frame.pack(fill=tk.X, padx=5, pady=10)
+        login_frame = ttk.LabelFrame(side_by_side, text="Garmin Connect Login")
+        login_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 5))
         ttk.Label(login_frame, text="Email:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.email_var = tk.StringVar(value=self.settings.get("email", ""))
         ttk.Entry(login_frame, textvariable=self.email_var, width=40).grid(
@@ -230,12 +234,11 @@ class GarminViewerApp:
         ttk.Label(login_frame, textvariable=self.connect_status_var,
                   foreground="gray").grid(
             row=4, column=1, padx=5, pady=(0, 5), sticky=tk.W)
-
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
+        login_frame.columnconfigure(1, weight=1)
 
         # ─── Garmin Local ───────────────────────────────────────────────
-        local_frame = ttk.LabelFrame(frame, text="Garmin Local")
-        local_frame.pack(fill=tk.X, padx=5, pady=10)
+        local_frame = ttk.LabelFrame(side_by_side, text="Garmin Local")
+        local_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(5, 0))
         ttk.Label(local_frame, text=" Path: ").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.local_fit_path_var = tk.StringVar(value=self.settings.get("local_fit_path", ""))
         ttk.Entry(local_frame, textvariable=self.local_fit_path_var, width=40).grid(
@@ -272,6 +275,25 @@ class GarminViewerApp:
             row=2, column=1, padx=5, pady=5, sticky=tk.W)
         ttk.Label(sleep_frame, text="(used for sleep quality scoring)",
                   foreground="gray").grid(row=2, column=2, columnspan=2, padx=5, pady=2, sticky=tk.W)
+
+        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
+
+        # ─── Data Monitor ───────────────────────────────────────────────
+        monitor_frame = ttk.LabelFrame(frame, text="Data Monitor")
+        monitor_frame.pack(fill=tk.X, padx=5, pady=10)
+
+        # column 1: label + entry
+        ttk.Label(monitor_frame, text="Days shown:").grid(
+            row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.days_shown_var = tk.StringVar(value=str(self.settings.get("days_shown", 14)))
+        ttk.Entry(monitor_frame, textvariable=self.days_shown_var, width=6).grid(
+            row=0, column=1, padx=5, pady=5, sticky=tk.W)
+
+        # column 2: hint text
+        ttk.Label(monitor_frame,
+                  text="(default view span for all charts,\ncounted back from last day)",
+                  foreground="gray", justify=tk.LEFT).grid(
+            row=0, column=2, padx=15, pady=5, sticky=tk.W)
 
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
 
@@ -338,7 +360,7 @@ class GarminViewerApp:
             "theme": self.theme_var.get().strip(),
             "bp_2x2_measure": self.bp_2x2_var.get(),
             "bp_measure_gap_min": int(self.bp_gap_var.get().strip() or 5),
-
+            "days_shown": int(self.days_shown_var.get().strip() or 14),
         }
         save_settings(self.settings)
         self.status_var.set(f"Settings saved to {SETTINGS_PATH}")
@@ -683,6 +705,14 @@ class GarminViewerApp:
                command=self._zoom_out).pack(side=tk.LEFT, padx=2)
         Button(top, text="🔍 Reset", width=8, bootstyle="secondary",
                command=self._zoom_reset).pack(side=tk.LEFT, padx=2)
+        ttk.Label(top, text="Days shown:").pack(side=tk.LEFT, padx=(15, 2))
+        if not hasattr(self, "days_shown_var"):
+            self.days_shown_var = tk.StringVar(
+                value=str(self.settings.get("days_shown") or 14))
+        days_entry = ttk.Entry(top, textvariable=self.days_shown_var, width=5)
+        days_entry.pack(side=tk.LEFT, padx=2)
+        days_entry.bind("<Return>", lambda e: self._redraw_data_chart())
+        days_entry.bind("<FocusOut>", lambda e: self._redraw_data_chart())
         self.data_info_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.data_info_var).pack(side=tk.LEFT, padx=15)
 
@@ -1145,10 +1175,13 @@ class GarminViewerApp:
 
         elif choice == "sleep_tracing" and self.garmin_data.get("sleep"):
             sleep_entries = [e for e in self.garmin_data.get("sleep", []) if e.get("sleep_levels")]
-            print(f"[DEBUG sleep_tracing] entries_with_levels={len(sleep_entries)}")
             if not sleep_entries:
-                _no_data("No sleep tracing data available.")
+                self.ax_data.text(0.5, 0.5, "No sleep tracing data available.",
+                                  ha="center", va="center", fontsize=11)
             else:
+                from datetime import datetime
+                from matplotlib.collections import PolyCollection
+
                 sleep_entries = sorted(sleep_entries, key=lambda x: x["date"])
                 sleep_entries = sleep_entries[-14:]
                 n_nights = len(sleep_entries)
@@ -1161,59 +1194,76 @@ class GarminViewerApp:
                     window_hours = (24 - sh - sm / 60) + (eh + em / 60)
                 else:
                     window_hours = (eh - sh) + (em - sm) / 60
-                import random
-                random.seed(42)
-                bright_palette = ["#FF6B6B", "#4ECDC4", "#FFD93D", "#6C5CE7",
-                                  "#A8E6CF", "#FF8A5C", "#45B7D1", "#F9CA24"]
-                night_colors = [random.choice(bright_palette) for _ in range(n_nights)]
 
-                def to_unit_x(ts, night_idx):
-                    night_date = pd.Timestamp(sleep_entries[night_idx]["date"])
-                    win_start = night_date.replace(hour=sh, minute=sm, second=0)
-                    delta_h = (ts - win_start).total_seconds() / 3600
-                    return night_idx + delta_h / window_hours
+                night_colors = ["#FF6B6B", "#4ECDC4", "#FFD93D", "#6C5CE7",
+                                "#A8E6CF", "#FF8A5C", "#45B7D1", "#F9CA24"]
+                night_colors = [night_colors[i % len(night_colors)] for i in range(n_nights)]
 
+                # precompute window start per night (datetime, not pd.Timestamp)
+                win_starts = []
+                for e in sleep_entries:
+                    d = datetime.fromisoformat(str(e["date"])[:10])
+                    win_starts.append(d.replace(hour=sh, minute=sm, second=0))
+
+                # collect all segments into ONE PolyCollection
+                verts, colors = [], []
                 for idx, entry in enumerate(sleep_entries):
+                    ws = win_starts[idx]
                     for lv in entry["sleep_levels"]:
                         start_str, end_str = lv.get("start", ""), lv.get("end", "")
-                        level = lv.get("level", 0)
                         if not start_str or not end_str:
                             continue
                         try:
-                            start_t = pd.Timestamp(start_str).replace(tzinfo=None)
-                            end_t = pd.Timestamp(end_str).replace(tzinfo=None)
+                            start_t = datetime.fromisoformat(start_str[:19])
+                            end_t = datetime.fromisoformat(end_str[:19])
                         except Exception:
                             continue
                         if end_t <= start_t:
                             continue
-                        x0 = to_unit_x(start_t, idx)
-                        x1 = to_unit_x(end_t, idx)
+                        x0 = idx + (start_t - ws).total_seconds() / 3600 / window_hours
+                        x1 = idx + (end_t - ws).total_seconds() / 3600 / window_hours
                         if x1 <= x0:
                             continue
-                        y_val, color = stage_map.get(level, (12, "#999999"))
-                        self.ax_data.fill_between([x0, x1], 0, y_val, color=color, alpha=0.85, edgecolor="none")
+                        y_val, color = stage_map.get(lv.get("level", 0), (12, "#999999"))
+                        verts.append([(x0, 0), (x1, 0), (x1, y_val), (x0, y_val)])
+                        colors.append(color)
 
+                if verts:
+                    pc = PolyCollection(verts, facecolors=colors, alpha=0.85,
+                                        edgecolors="none")
+                    self.ax_data.add_collection(pc)
+
+                # night separators
                 for i in range(1, n_nights):
                     self.ax_data.axvline(i, color=night_colors[i], linewidth=2.0, alpha=0.8)
 
-                for idx in range(n_nights):
-                    entry = sleep_entries[idx]
-                    d = pd.Timestamp(entry["date"])
-                    x_pos = idx + 0.5
-                    self.ax_data.text(x_pos, -3.0, d.strftime("%d.%m.%y"),
+                # date + one-line stage summary per night
+                for idx, entry in enumerate(sleep_entries):
+                    d = datetime.fromisoformat(str(entry["date"])[:10])
+                    self.ax_data.text(idx + 0.5, -3.0, d.strftime("%d.%m.%y"),
                                       ha="center", va="top", fontsize=8,
-                                      color=night_colors[idx], fontweight="bold")
-                    stage_rows = [
-                        ("Awake", entry.get("awake_min", 0) or 0, "#F1C40F"),
-                        ("REM",   entry.get("rem_sleep_min", 0) or 0, "#9B59B6"),
-                        ("Light", entry.get("light_sleep_min", 0) or 0, "#1ABC9C"),
-                        ("Deep",  entry.get("deep_sleep_min", 0) or 0, "#2980B9"),
-                    ]
-                    for row_i, (name, mins, color) in enumerate(stage_rows):
-                        self.ax_data.text(x_pos, -4.2 - row_i * 1.1,
-                                          f"{name}: {self._fmt_hm(mins)}",
-                                          ha="center", va="top", fontsize=6,
-                                          color=color)
+                                      color="white", fontweight="bold")
+                    summary = (f"A {self._fmt_hm(entry.get('awake_min', 0) or 0)}  "
+                               f"R {self._fmt_hm(entry.get('rem_sleep_min', 0) or 0)}  "
+                               f"L {self._fmt_hm(entry.get('light_sleep_min', 0) or 0)}  "
+                               f"D {self._fmt_hm(entry.get('deep_sleep_min', 0) or 0)}")
+                    self.ax_data.text(idx + 0.5, -4.6, summary,
+                                      ha="center", va="top", fontsize=7,
+                                      color="white")
+
+                # hourly ticks + 15-min minor marks
+                tick_pos, tick_lab, minor_pos = [], [], []
+                n_hours = int(window_hours)
+                for idx in range(n_nights):
+                    for h in range(n_hours + 1):
+                        tick_pos.append(idx + h / window_hours)
+                        tick_lab.append(f"{(sh + h) % 24:02d}")
+                        for q in (0.25, 0.5, 0.75):
+                            minor_pos.append(idx + (h + q) / window_hours)
+                self.ax_data.set_xticks(tick_pos)
+                self.ax_data.set_xticklabels(tick_lab, fontsize=6)
+                self.ax_data.set_xticks(minor_pos, minor=True)
+                self.ax_data.tick_params(axis="x", which="minor", length=3, width=0.5)
 
                 self.ax_data.set_ylim(0, 18)
                 self.ax_data.set_yticks([10, 12, 14, 16])
@@ -1224,16 +1274,13 @@ class GarminViewerApp:
                 all_light = [e.get("light_sleep_min", 0) or 0 for e in sleep_entries]
                 all_rem = [e.get("rem_sleep_min", 0) or 0 for e in sleep_entries]
                 all_awake = [e.get("awake_min", 0) or 0 for e in sleep_entries]
-
                 stats_text = (f"Total: {(sum(all_deep)+sum(all_light)+sum(all_rem)+sum(all_awake))/60:.1f} h  |  "
                               f"Deep: {sum(all_deep)/60:.1f} h  |  Light: {sum(all_light)/60:.1f} h  |  "
                               f"REM: {sum(all_rem)/60:.1f} h  |  Awake: {sum(all_awake)/60:.1f} h")
 
         elif choice == "respiration" and self.garmin_data.get("respiration"):
             df = pd.DataFrame(self.garmin_data["respiration"])
-            df["date"] = pd.to_datetime(df["date"], errors="coerce")
-            df = df.dropna(subset=["date"]).sort_values("date").reset_index(drop=True)
-            print(f"[DEBUG respiration] rows={len(df)}  range={df['date'].min()} → {df['date'].max()}")
+            df["date"] = pd.to_datetime(df["date"])
             self.ax_data.plot(df["date"], df["avg_respiration"], color=COLORS["respiration"], linewidth=1.5, label="Avg")
             if df["max_respiration"].notna().any():
                 self.ax_data.plot(df["date"], df["max_respiration"], color=COLORS["respiration"],
@@ -1244,6 +1291,7 @@ class GarminViewerApp:
             self.ax_data.set_ylabel("Breaths/min")
             self.ax_data.set_title("Respiration Rate")
             stats_text = f"Respiration: {compute_stats(df['avg_respiration'])} breaths/min"
+
 
         elif choice == "respiration":
             _no_data("No respiration data available.\n"
@@ -1403,15 +1451,87 @@ class GarminViewerApp:
         self.canvas_data.draw()
         self.stats_var.set(stats_text)
         x_lo, x_hi = self.ax_data.get_xlim()
-        print(f"[DEBUG xlim] xlim_arg={xlim}  axis=({x_lo}, {x_hi})  full_range={self._data_x_full_range}")
         if x_hi > x_lo:
             if xlim is None:
                 self._data_x_full_range = (x_lo, x_hi)
+
+        # default view: last N days, counted back from the last data point
+        if xlim is None:
+            try:
+                view_days = float(self.settings.get("days_shown", 0))
+            except (ValueError, TypeError):
+                view_days = 0
+            full_lo, full_hi = self._data_x_full_range
+            if view_days > 0 and full_hi - full_lo > view_days:
+                self.ax_data.set_xlim(full_hi - view_days, full_hi)
+                self.canvas_data.draw_idle()
+
         self._data_scrolling = True
-        self.xscrollbar_data.set(0.0, 1.0)
+        self._update_data_xscrollbar()
         self._data_scrolling = False
 
+
     # ─── Blood Pressure Tab ─────────────────────────────────────────────────
+    def _on_bp_move_row(self, direction):
+        sel = self.bp_tree.selection()
+        if not sel:
+            return
+        children = self.bp_tree.get_children()
+        indices = sorted(self.bp_tree.index(i) for i in sel)
+
+        if direction < 0 and indices[0] == 0:
+            return
+        if direction > 0 and indices[-1] == len(children) - 1:
+            return
+
+        if direction < 0:
+            for idx in indices:
+                self.bp_tree.move(children[idx], "", idx - 1)
+        else:
+            for idx in reversed(indices):
+                self.bp_tree.move(children[idx], "", idx + 1)
+
+        for item in sel:
+            self.bp_tree.selection_add(item)
+        self.bp_tree.see(sel[0])
+
+
+    def _on_bp_sort_rows(self, descending):
+        sel = self.bp_tree.selection()
+        children = list(self.bp_tree.get_children())
+
+        if sel:
+            indices = sorted(self.bp_tree.index(i) for i in sel)
+            items = [children[i] for i in indices]
+        else:
+            indices = list(range(len(children)))
+            items = children
+
+        def sort_key(it):
+            datum = self.bp_tree.set(it, "datum") or ""
+            time = self.bp_tree.set(it, "time") or ""
+            try:
+                d, m, y = datum.split(".")
+                y = int(y)
+                year = 2000 + y if y < 100 else y   # dd.mm.yy -> 20yy
+                date_key = (year, int(m), int(d))
+            except (ValueError, AttributeError):
+                date_key = (0, 0, 0)                # unparseable -> sorts first
+            try:
+                h, mi = time.split(":")[:2]
+                time_key = (int(h), int(mi))
+            except (ValueError, AttributeError):
+                time_key = (0, 0)
+            return (date_key, time_key)
+
+        items.sort(key=sort_key, reverse=descending)
+
+        for slot, item in zip(indices, items):
+            self.bp_tree.move(item, "", slot)
+
+        for item in sel:
+            self.bp_tree.selection_add(item)
+
 
     def _build_bp_tab(self):
         frame = ttk.Frame(self.tab_bp)
@@ -1423,6 +1543,14 @@ class GarminViewerApp:
                command=self._on_bp_add_row).pack(side=tk.LEFT, padx=5)
         Button(top, text="🗑 Delete Row", bootstyle="danger",
                command=self._on_bp_delete_row).pack(side=tk.LEFT, padx=5)
+        Button(top, text="▲ Up", bootstyle="secondary",
+               command=lambda: self._on_bp_move_row(-1)).pack(side=tk.LEFT, padx=5)
+        Button(top, text="▼ Down", bootstyle="secondary",
+               command=lambda: self._on_bp_move_row(1)).pack(side=tk.LEFT, padx=5)
+        Button(top, text="ASC", bootstyle="secondary",
+               command=lambda: self._on_bp_sort_rows(False)).pack(side=tk.LEFT, padx=5)
+        Button(top, text="DESC", bootstyle="secondary",
+               command=lambda: self._on_bp_sort_rows(True)).pack(side=tk.LEFT, padx=5)
         Button(top, text="Save to DB", bootstyle="primary",
                command=self._on_bp_save_all).pack(side=tk.LEFT, padx=5)
         Button(top, text="Reload", bootstyle="info",
@@ -1434,7 +1562,8 @@ class GarminViewerApp:
         table_frame.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
 
         columns = ("datum", "time", "sys", "dia")
-        self.bp_tree = ttk.Treeview(table_frame, columns=columns, show="headings", height=20)
+        self.bp_tree = ttk.Treeview(table_frame, columns=columns, show="headings",
+                            height=20, selectmode="extended")
         self.bp_tree.heading("datum", text="datum")
         self.bp_tree.heading("time", text="time")
         self.bp_tree.heading("sys", text="sys")
@@ -1443,7 +1572,12 @@ class GarminViewerApp:
         self.bp_tree.column("time", width=80, anchor=tk.CENTER)
         self.bp_tree.column("sys", width=80, anchor=tk.CENTER)
         self.bp_tree.column("dia", width=80, anchor=tk.CENTER)
-
+        style = ttk.Style()
+        style.configure("BP.Treeview", background="#242424", fieldbackground="white")
+        style.map("BP.Treeview",
+                  background=[("selected", "#e8a020")],
+                  foreground=[("selected", "#000000")])
+        self.bp_tree.configure(style="BP.Treeview")
         ysb = tk.Scrollbar(table_frame, orient=tk.VERTICAL, command=self.bp_tree.yview)
         xsb = tk.Scrollbar(table_frame, orient=tk.HORIZONTAL, command=self.bp_tree.xview)
         self.bp_tree.configure(yscrollcommand=ysb.set, xscrollcommand=xsb.set)
