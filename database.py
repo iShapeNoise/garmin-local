@@ -201,14 +201,7 @@ def db_upsert_activities(rows: list):
                 activityName=excluded.activityName, activityType=excluded.activityType,
                 startTimeLocal=excluded.startTimeLocal, distance=excluded.distance,
                 duration=excluded.duration, averageHeartRate=excluded.averageHeartRate,
-                maxHeartRate=excdef db_save_bp(rows: list):
-    conn = _get_db()
-    conn.execute("DELETE FROM blood_pressure")
-    for i, r in enumerate(rows):
-        conn.execute(
-            "INSERT INTO blood_pressure (datum, time, sys, dia, position) VALUES (?,?,?,?,?)",
-            [r["datum"], r["time"], r["sys"], r["dia"], i])
-    conn.close()luded.maxHeartRate, calories=excluded.calories,
+                maxHeartRate=excluded.maxHeartRate, calories=excluded.calories,
                 source=excluded.source
         """, [r["activityId"], r.get("activityName", ""), r.get("activityType", ""),
               r.get("startTimeLocal", ""), r.get("distance", 0), r.get("duration", 0),
