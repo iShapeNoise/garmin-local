@@ -24,7 +24,7 @@ from art import generate_art
 from colors import COLORS, get_bp_color
 from config import DATA_DIR, SETTINGS_PATH, load_settings, save_settings, TOKEN_DIR
 from database import (init_db, db_load_garmin_data, db_get_bp, db_save_bp,
-                      db_get_last_date, db_set_meta, db_get_meta)
+                      db_get_last_date, db_set_meta, db_get_meta, db_append_bp)
 from fit_reader import FIT_AVAILABLE, FitFile, read_fit_file
 from garmin_api import (GARMIN_AVAILABLE, garmin_login, fetch_full_history,
                         fetch_incremental, save_to_db)
@@ -36,6 +36,9 @@ try:
 except ImportError:
     ODS_AVAILABLE = False
 from art import generate_art, PIL_AVAILABLE
+from config import DATA_DIR, SETTINGS_PATH, load_settings, save_settings, TOKEN_DIR
+from database import (init_db, db_load_garmin_data, db_get_bp, db_save_bp,
+                      db_get_last_date, db_set_meta, db_get_meta, db_append_bp)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 #  GUI APPLICATION
@@ -256,9 +259,14 @@ class GarminViewerApp:
 
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
 
-        # ─── Sleep Time Range ───────────────────────────────────────────
-        sleep_frame = ttk.LabelFrame(frame, text="Sleep Time Range")
-        sleep_frame.pack(fill=tk.X, padx=5, pady=10)
+        # ─── Sleep Time Range + Data Monitor side by side ────────────────
+        row2 = ttk.Frame(frame)
+        row2.pack(fill=tk.X, padx=5, pady=10)
+        row2.columnconfigure(0, weight=1, uniform="half")
+        row2.columnconfigure(1, weight=1, uniform="half")
+
+        sleep_frame = ttk.LabelFrame(row2, text="Sleep Time Range")
+        sleep_frame.grid(row=0, column=0, padx=(0, 5), sticky="nsew")
         ttk.Label(sleep_frame, text="Start:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.sleep_start_var = tk.StringVar(value=self.settings.get("sleep_start", "22:00"))
         ttk.Entry(sleep_frame, textvariable=self.sleep_start_var, width=8).grid(
@@ -276,20 +284,13 @@ class GarminViewerApp:
         ttk.Label(sleep_frame, text="(used for sleep quality scoring)",
                   foreground="gray").grid(row=2, column=2, columnspan=2, padx=5, pady=2, sticky=tk.W)
 
-        ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
-
-        # ─── Data Monitor ───────────────────────────────────────────────
-        monitor_frame = ttk.LabelFrame(frame, text="Data Monitor")
-        monitor_frame.pack(fill=tk.X, padx=5, pady=10)
-
-        # column 1: label + entry
+        monitor_frame = ttk.LabelFrame(row2, text="Data Monitor")
+        monitor_frame.grid(row=0, column=1, padx=(5, 0), sticky="nsew")
         ttk.Label(monitor_frame, text="Days shown:").grid(
             row=0, column=0, padx=5, pady=5, sticky=tk.W)
         self.days_shown_var = tk.StringVar(value=str(self.settings.get("days_shown", 14)))
         ttk.Entry(monitor_frame, textvariable=self.days_shown_var, width=6).grid(
             row=0, column=1, padx=5, pady=5, sticky=tk.W)
-
-        # column 2: hint text
         ttk.Label(monitor_frame,
                   text="(default view span for all charts,\ncounted back from last day)",
                   foreground="gray", justify=tk.LEFT).grid(
@@ -297,9 +298,34 @@ class GarminViewerApp:
 
         ttk.Separator(frame, orient=tk.HORIZONTAL).pack(fill=tk.X, padx=5, pady=5)
 
+        # ─── Blood pressure monitor + Blood Pressure side by side ─────────────
+        row3 = ttk.Frame(frame)
+        row3.pack(fill=tk.X, padx=5, pady=10)
+        row3.columnconfigure(0, weight=1, uniform="half")
+        row3.columnconfigure(1, weight=1, uniform="half")
+
+        # ─── Blood Pressure Monitor (CSV import) ──────────────────────
+        bpm_frame = ttk.LabelFrame(row3, text="Blood Pressure Monitor")
+        bpm_frame.grid(row=0, column=0, padx=(0, 5), sticky="nsew")
+        ttk.Label(bpm_frame, text="CSV File:").grid(row=0, column=0, padx=5, pady=5, sticky=tk.W)
+        self.bp_csv_path_var = tk.StringVar(value="")
+        ttk.Entry(bpm_frame, textvariable=self.bp_csv_path_var, width=28).grid(
+            row=0, column=1, columnspan=2, padx=5, pady=5, sticky=tk.EW)
+        Button(bpm_frame, text=" Browse… ",
+               command=self._browse_bp_csv).grid(row=0, column=2, padx=5)
+        Button(bpm_frame, text="⬇ Add to BP Table", bootstyle="primary",
+               command=self._on_bp_csv_add).grid(
+            row=1, column=0, padx=5, pady=5, sticky=tk.EW)
+        self.bp_csv_info_var = tk.StringVar(value="")
+        ttk.Label(bpm_frame, textvariable=self.bp_csv_info_var,
+                  justify=tk.LEFT).grid(
+            row=2, column=0, columnspan=2, padx=5, pady=5, sticky=tk.EW)
+
+        bpm_frame.columnconfigure(1, weight=1)
+
         # ─── Blood Pressure ─────────────────────────────────────────────
-        bp_frame = ttk.LabelFrame(frame, text="Blood Pressure")
-        bp_frame.pack(fill=tk.X, padx=5, pady=10)
+        bp_frame = ttk.LabelFrame(row3, text="Blood Pressure")
+        bp_frame.grid(row=0, column=1, padx=(5, 0), sticky="nsew")
         self.bp_2x2_var = tk.BooleanVar(
             value=self.settings.get("bp_2x2_measure", False))
         ttk.Checkbutton(bp_frame, text="  2x2 Measure (Morning 2x, Evening 2x)",
@@ -361,6 +387,9 @@ class GarminViewerApp:
             "bp_2x2_measure": self.bp_2x2_var.get(),
             "bp_measure_gap_min": int(self.bp_gap_var.get().strip() or 5),
             "days_shown": int(self.days_shown_var.get().strip() or 14),
+            "omron_mac": self.omron_mac_var.get().strip(),
+            "omron_user": int(self.omron_user_var.get().split()[0]),
+            "omron_paired": self.settings.get("omron_paired", False),
         }
         save_settings(self.settings)
         self.status_var.set(f"Settings saved to {SETTINGS_PATH}")
@@ -369,6 +398,70 @@ class GarminViewerApp:
         path = filedialog.askdirectory(title="Select Garmin Export Drive/Folder")
         if path:
             self.local_fit_path_var.set(path)
+
+    def _browse_bp_csv(self):
+        path = filedialog.askopenfilename(
+            title="Select Blood Pressure CSV Export",
+            filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
+        if path:
+            self.bp_csv_path_var.set(path)
+            self.bp_csv_info_var.set(f"📄 {Path(path).name} loaded.")
+
+    def _on_bp_csv_add(self):
+        path = self.bp_csv_path_var.get().strip()
+        if not path:
+            messagebox.showwarning("Warning", "Browse and select a CSV file first.")
+            return
+        if not Path(path).expanduser().exists():
+            messagebox.showerror("Error", f"File does not exist:\n{path}")
+            return
+
+        self.bp_csv_info_var.set("⏳ Reading CSV…")
+        #self.status_var.set("Importing blood pressure CSV…")
+
+        def work():
+            try:
+                df = pd.read_csv(path)
+                df.columns = [c.strip().lower() for c in df.columns]
+
+                col_map = {
+                    "datum": ["datum", "date"],
+                    "time": ["time", "zeit"],
+                    "sys": ["sys", "systolic", "systole"],
+                    "dia": ["dia", "diastolic", "diastole"],
+                }
+                resolved = {}
+                for key, aliases in col_map.items():
+                    match = next((c for c in df.columns if any(alias in c for alias in aliases)), None)
+                    if match is None:
+                        raise ValueError(
+                            f"Could not find a '{key}' column. "
+                            f"Detected columns: {list(df.columns)}")
+                    resolved[key] = match
+
+                rows = []
+                for _, r in df.iterrows():
+                    rows.append({
+                        "datum": str(r[resolved["datum"]]),
+                        "time": str(r[resolved["time"]]),
+                        "sys": float(r[resolved["sys"]]),
+                        "dia": float(r[resolved["dia"]]),
+                    })
+
+                added, skipped = db_append_bp(rows)
+                if skipped:
+                    msg = f"✅ {added} new entries added.\n⚠️ {skipped} already existed and were skipped."
+                else:
+                    msg = f"✅ {added} new entries saved to Blood Pressure table."
+            except Exception as e:
+                msg = f"❌ Import failed: {str(e)}"
+
+            self.root.after(0, lambda: self.bp_csv_info_var.set(msg))
+            #self.root.after(0, lambda: self.status_var.set(msg))
+            if hasattr(self, "bp_data"):
+                self.root.after(0, self._on_bp_reload)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _on_local_fit_import(self):
         if not FIT_AVAILABLE:
@@ -1652,7 +1745,7 @@ class GarminViewerApp:
             self.bp_data = db_get_bp()
             n = len(self.bp_data) if self.bp_data is not None else 0
             self.root.after(0, lambda: self.bp_tab_info_var.set(f"Saved {n} readings."))
-            self.root.after(0, lambda: self.status_var.set(f"BP saved: {n} readings."))
+            # self.root.after(0, lambda: self.status_var.set(f"BP saved: {n} readings."))
             if self.data_chart_var.get() == "blood_pressure":
                 self.root.after(0, self._redraw_data_chart)
         threading.Thread(target=work, daemon=True).start()
@@ -2086,12 +2179,17 @@ class GarminViewerApp:
             lt = (t - 0.5) * 2
         return tuple(int(c0[i] + (c1[i] - c0[i]) * lt) for i in range(3))
 
-    def _generate_art_image(self) -> "Image.Image":
+    def _generate_art_image(self) -> "Image.Image":  
         style = self.art_style_var.get()
         size = int(self.art_size_var.get())
         data = self._extract_art_data()
         bg = art._art_bg(self.theme_var.get())
-        return art.generate_art(style, data, size, bg, bp_df=self.bp_data)
+        bp_df = self.bp_data
+        if style == "bp_wave" and bp_df is not None and not bp_df.empty:
+            start, end = self._get_period_date_range()
+            if start is not None:
+                bp_df = bp_df[(bp_df["datetime"] >= start) & (bp_df["datetime"] <= end)]
+        return art.generate_art(style, data, size, bg, bp_df=bp_df)
 
     def _on_generate_art(self):
         if not PIL_AVAILABLE:
@@ -2193,23 +2291,27 @@ class GarminViewerApp:
         if is_pulse:
             return "#2E7D32"
         if is_dia:
-            if v >= 110:
+            if v >= 100:
                 return "#8B0000"
-            elif v >= 100:
-                return "#CC5500"
             elif v >= 90:
-                return "#8B8B00"
-            else:
-                return "#2E7D32"
-        else:
-            if v >= 180:
-                return "#8B0000"
-            elif v >= 160:
                 return "#CC5500"
-            elif v >= 140:
+            elif v >= 85:
                 return "#8B8B00"
-            else:
+            elif v >= 80:
                 return "#2E7D32"
+            else:
+                return "#5DAE5D"
+        else:
+            if v >= 160:
+                return "#8B0000"
+            elif v >= 140:
+                return "#CC5500"
+            elif v >= 130:
+                return "#8B8B00"
+            elif v >= 120:
+                return "#2E7D32"
+            else:
+                return "#5DAE5D"
 
     def _build_overview_tab(self):
         frame = ttk.Frame(self.tab_overview)
@@ -2384,17 +2486,18 @@ class GarminViewerApp:
                 return [f"{s.mean():.0f}"] if not s.empty else [""]
 
             def compute_bp(sub):
-                vals = []
-                for col in ("sys", "dia"):
-                    if col in sub.columns:
-                        s = sub[col].dropna()
-                        if s.empty:
-                            vals += ["", ""]
-                        else:
-                            vals += [f"{s.min():.0f}", f"{s.max():.0f}", f"{s.mean():.0f}"]
-                    else:
-                        vals += ["", ""]
-                return vals
+                sys_s = sub["sys"].dropna() if "sys" in sub.columns else pd.Series(dtype=float)
+                dia_s = sub["dia"].dropna() if "dia" in sub.columns else pd.Series(dtype=float)
+                if sys_s.empty and dia_s.empty:
+                    return ["", "", "", "", "", ""]
+                return [
+                    f"{sys_s.mean():.0f}" if not sys_s.empty else "",   # Sys Avg
+                    f"{dia_s.mean():.0f}" if not dia_s.empty else "",   # Dia Avg
+                    f"{sys_s.min():.0f}"  if not sys_s.empty else "",   # Sys Min
+                    f"{dia_s.min():.0f}"  if not dia_s.empty else "",   # Dia Min
+                    f"{sys_s.max():.0f}"  if not sys_s.empty else "",   # Sys Max
+                    f"{dia_s.max():.0f}"  if not dia_s.empty else "",   # Dia Max
+                ]
 
             def compute_bp_day(sub_day):
                 """Return list of (label_suffix, vals) rows for one day."""
@@ -2402,10 +2505,9 @@ class GarminViewerApp:
                 gap = pd.Timedelta(minutes=int(self.settings.get("bp_measure_gap_min", 5)))
 
                 def avg_vals(s):
-                    return [f"{s['sys'].mean():.0f}", f"{s['sys'].max():.0f}",
-                            f"{s['sys'].min():.0f}",
-                            f"{s['dia'].mean():.0f}", f"{s['dia'].max():.0f}",
-                            f"{s['dia'].min():.0f}"]
+                    return [f"{s['sys'].mean():.0f}", f"{s['dia'].mean():.0f}",
+                            f"{s['sys'].min():.0f}",  f"{s['dia'].min():.0f}",
+                            f"{s['sys'].max():.0f}",  f"{s['dia'].max():.0f}"]
 
                 def find_pair(half):
                     """Two readings within `gap` of each other → their mean row."""
@@ -2429,6 +2531,7 @@ class GarminViewerApp:
                 if e_vals is not None:
                     rows.append((" eve", e_vals))
                 return rows
+
 
             def make_month_tree(parent, headers):
                 cols = ["Period"] + [f"V{i}" for i in range(1, 10)]
@@ -2474,8 +2577,9 @@ class GarminViewerApp:
                  ["Avg"],
                  compute_bb),
                 ("Blood Pressure", "bp",
-                 ["Sys Min", "Sys Max", "Sys Avg",
-                  "Dia Min", "Dia Max", "Dia Avg"],
+                 ["Sys Avg", "Dia Avg",
+                  "Sys Min", "Dia Min",
+                  "Sys Max", "Dia Max"],
                  compute_bp),
             ]
 
@@ -2525,7 +2629,7 @@ class GarminViewerApp:
                                        relief=tk.RAISED, padx=10, pady=4)
                         lbl.grid(row=row_idx, column=0, sticky="nsew")
                         for i, val in enumerate(vals):
-                            is_dia = (3 <= i < 6)
+                            is_dia = (i % 2 == 1)
                             is_pulse = (i >= 6)
                             cell_bg = self._bp_cell_bg(val, is_dia=is_dia, is_pulse=is_pulse)
                             lbl = tk.Label(inner, text=val, bg=cell_bg, fg="#ffffff",
@@ -2537,7 +2641,7 @@ class GarminViewerApp:
                              "period": mo, "values": vals, "headers": headers})
                         row_idx += 1
 
-                        # weekly + daily rows for this month
+                        # weekly rows for this month
                         for wk in sorted(sub_m["week"].unique()):
                             sub_w = sub_m[sub_m["week"] == wk]
                             vals = compute_fn(sub_w)
@@ -2546,7 +2650,7 @@ class GarminViewerApp:
                                            relief=tk.RAISED, padx=10, pady=4)
                             lbl.grid(row=row_idx, column=0, sticky="nsew")
                             for i, val in enumerate(vals):
-                                is_dia = (3 <= i < 6)
+                                is_dia = (i % 2 == 1)
                                 cell_bg = self._bp_cell_bg(val, is_dia=is_dia)
                                 lbl = tk.Label(inner, text=val, bg=cell_bg, fg="#ffffff",
                                                font=("TkDefaultFont", 9),
@@ -2557,25 +2661,26 @@ class GarminViewerApp:
                                  "period": wk, "values": vals, "headers": headers})
                             row_idx += 1
 
-                            for day, sub_day in sub_w.groupby(sub_w["date"].dt.date):
-                                for suffix, dvals in compute_bp_day(sub_day):
-                                    lbl = tk.Label(inner, text=f"{day}{suffix}",
-                                                   bg="#419141", fg="#ffffff",
+                        # daily rows for the whole month
+                        for day, sub_day in sub_m.groupby(sub_m["date"].dt.date):
+                            for suffix, dvals in compute_bp_day(sub_day):
+                                lbl = tk.Label(inner, text=f"{day}{suffix}",
+                                               bg="#419141", fg="#ffffff",
+                                               font=("TkDefaultFont", 9),
+                                               relief=tk.RAISED, padx=10, pady=4)
+                                lbl.grid(row=row_idx, column=0, sticky="nsew")
+                                for i, val in enumerate(dvals):
+                                    is_dia = (i % 2 == 1)
+                                    cell_bg = self._bp_cell_bg(val, is_dia=is_dia)
+                                    lbl = tk.Label(inner, text=val, bg=cell_bg, fg="#ffffff",
                                                    font=("TkDefaultFont", 9),
                                                    relief=tk.RAISED, padx=10, pady=4)
-                                    lbl.grid(row=row_idx, column=0, sticky="nsew")
-                                    for i, val in enumerate(dvals):
-                                        is_dia = (3 <= i < 6)
-                                        cell_bg = self._bp_cell_bg(val, is_dia=is_dia)
-                                        lbl = tk.Label(inner, text=val, bg=cell_bg, fg="#ffffff",
-                                                       font=("TkDefaultFont", 9),
-                                                       relief=tk.RAISED, padx=10, pady=4)
-                                        lbl.grid(row=row_idx, column=i + 1, sticky="nsew")
-                                    self._overview_export_data.append(
-                                        {"section": sec_name, "type": "daily", "month": mo,
-                                         "period": f"{day}{suffix}", "values": dvals,
-                                         "headers": headers})
-                                    row_idx += 1
+                                    lbl.grid(row=row_idx, column=i + 1, sticky="nsew")
+                                self._overview_export_data.append(
+                                    {"section": sec_name, "type": "daily", "month": mo,
+                                     "period": f"{day}{suffix}", "values": dvals,
+                                     "headers": headers})
+                                row_idx += 1
 
                     self._overview_headers[sec_name] = headers
 
@@ -2609,7 +2714,7 @@ class GarminViewerApp:
                             {"section": sec_name, "type": "monthly", "month": mo,
                              "period": mo, "values": vals, "headers": headers})
 
-                        # weekly + daily rows for this month
+                        # weekly rows for this month
                         for wk in sorted(sub_m["week"].unique()):
                             sub_w = sub_m[sub_m["week"] == wk]
                             vals = compute_fn(sub_w)
@@ -2619,15 +2724,16 @@ class GarminViewerApp:
                                 {"section": sec_name, "type": "weekly", "month": mo,
                                  "period": wk, "values": vals, "headers": headers})
 
-                            for day, sub_day in sub_w.groupby(sub_w["date"].dt.date):
-                                dvals = compute_fn(sub_day)
-                                tree.insert("", tk.END,
-                                            values=([str(day)] + dvals + [""] * 9)[:10],
-                                            tags=(tag_d,))
-                                self._overview_export_data.append(
-                                    {"section": sec_name, "type": "daily", "month": mo,
-                                     "period": str(day), "values": dvals,
-                                     "headers": headers})
+                        # daily rows for the whole month
+                        for day, sub_day in sub_m.groupby(sub_m["date"].dt.date):
+                            dvals = compute_fn(sub_day)
+                            tree.insert("", tk.END,
+                                        values=([str(day)] + dvals + [""] * 9)[:10],
+                                        tags=(tag_d,))
+                            self._overview_export_data.append(
+                                {"section": sec_name, "type": "daily", "month": mo,
+                                 "period": str(day), "values": dvals,
+                                 "headers": headers})
 
                     self._overview_headers[sec_name] = headers
 
@@ -2651,10 +2757,11 @@ class GarminViewerApp:
                 from odf.style import Style, TextProperties, TableCellProperties
 
                 bp_colors = {
-                    "bp_green":  "#2E7D32",
-                    "bp_yellow": "#8B8B00",
-                    "bp_orange": "#CC5500",
-                    "bp_red":    "#8B0000",
+                    "bp_lightgreen": "#5DAE5D",
+                    "bp_green":      "#2E7D32",
+                    "bp_yellow":     "#8B8B00",
+                    "bp_orange":     "#CC5500",
+                    "bp_red":        "#8B0000",
                 }
 
                 def _bp_style(val_str, col_idx, bold=False):
@@ -2664,14 +2771,16 @@ class GarminViewerApp:
                         return None
                     if col_idx >= 6:
                         name = "bp_green"
-                    elif col_idx >= 3:
-                        name = ("bp_red" if v >= 110 else
-                                "bp_orange" if v >= 100 else
-                                "bp_yellow" if v >= 90 else "bp_green")
-                    else:
-                        name = ("bp_red" if v >= 180 else
-                                "bp_orange" if v >= 160 else
-                                "bp_yellow" if v >= 140 else "bp_green")
+                    elif col_idx % 2 == 1:      # dia columns: 1, 3, 5
+                        name = ("bp_red" if v >= 100 else
+                                "bp_orange" if v >= 90 else
+                                "bp_yellow" if v >= 85 else
+                                "bp_green" if v >= 80 else "bp_lightgreen")
+                    else:                        # sys columns: 0, 2, 4
+                        name = ("bp_red" if v >= 160 else
+                                "bp_orange" if v >= 140 else
+                                "bp_yellow" if v >= 130 else
+                                "bp_green" if v >= 120 else "bp_lightgreen")
                     return f"cellb_{name}" if bold else f"cell_{name}"
 
                 sections_order = []

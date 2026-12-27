@@ -1,9 +1,9 @@
 """DuckDB persistence layer. Creates data/garmin_data.db if missing."""
-from datetime import date
+from datetime import date, datetime
 
 import duckdb
 import pandas as pd
-
+import csv
 from config import DATA_DIR, DB_PATH, TOKEN_DIR
 
 
@@ -97,6 +97,77 @@ def init_db() -> bool:
     """)
     conn.close()
     return is_new
+
+
+def find_col(columns: list[str], prefix: str) -> str | None:
+    """Return the first column name that starts with `prefix` (case-insensitive, already normalized)."""
+    prefix = prefix.lower()
+    for col in columns:
+        if col.lower().startswith(prefix):
+            return col
+    return None
+
+
+def parse_omron_csv(path):
+    print(f"\n[BP-CSV] ==== parse_omron_csv CALLED with path={path} ====")
+    print(f"[BP-CSV] This file is: {__file__}")  # confirms which app.py/database.py is actually loaded
+
+    df = pd.read_csv(path, encoding="utf-8-sig", dtype=str)
+    raw_cols = list(df.columns)
+    print(f"[BP-CSV] Raw columns from file: {raw_cols}")
+
+    norm_cols = [c.strip().lower() for c in raw_cols]
+    print(f"[BP-CSV] Normalized columns: {norm_cols}")
+    col_lookup = dict(zip(norm_cols, raw_cols))  # normalized -> original name
+
+    def find_col(*prefixes):
+        """Return the ORIGINAL column name whose normalized form starts with any prefix."""
+        for prefix in prefixes:
+            for norm, orig in col_lookup.items():
+                if norm.startswith(prefix):
+                    print(f"[BP-CSV] find_col({prefixes}) matched '{orig}' via prefix '{prefix}'")
+                    return orig
+        print(f"[BP-CSV] find_col({prefixes}) found NOTHING in {list(col_lookup.keys())}")
+        return None
+
+    date_col = find_col("date")
+    time_col = find_col("time")
+    sys_col  = find_col("systolic")   # <-- matches "systolic (mmhg)" via startswith, NOT "sys"
+    dia_col  = find_col("diastolic")
+
+    print(f"[BP-CSV] Resolved -> date_col={date_col!r} time_col={time_col!r} sys_col={sys_col!r} dia_col={dia_col!r}")
+
+    missing = [name for name, col in [("date", date_col), ("time", time_col),
+                                       ("systolic", sys_col), ("diastolic", dia_col)] if col is None]
+    if missing:
+        msg = f"Could not find column(s) for: {', '.join(missing)}. Detected columns: {raw_cols}"
+        print(f"[BP-CSV] ABORT: {msg}")
+        raise ValueError(msg)
+
+    rows = []
+    skipped = 0
+    for idx, r in df.iterrows():
+        sys_data = str(r[sys_col]).strip()
+        dia_data = str(r[dia_col]).strip()
+        if sys_data in ("-", "", "nan") or dia_data in ("-", "", "nan"):
+            skipped += 1
+            continue
+        try:
+            d = datetime.strptime(str(r[date_col]).strip(), "%d %b %Y")
+            datum = d.strftime("%d.%m.%y")
+        except ValueError as e:
+            print(f"[BP-CSV] row {idx}: date parse failed on {r[date_col]!r}: {e}")
+            skipped += 1
+            continue
+        rows.append({
+            "datum": datum,
+            "time": str(r[time_col]).strip(),
+            "sys": float(sys_data),
+            "dia": float(dia_data),
+        })
+
+    print(f"[BP-CSV] Parsed {len(rows)} rows, skipped {skipped}")
+    return rows
 
 
 def db_upsert_daily_stats(rows: list):
@@ -246,6 +317,30 @@ def db_save_bp(rows: list):
             "INSERT INTO blood_pressure (datum, time, sys, dia, position) VALUES (?,?,?,?,?)",
             [r["datum"], r["time"], r["sys"], r["dia"], i])
     conn.close()
+
+
+def db_append_bp(rows: list):
+    conn = _get_db()
+    existing = conn.execute("SELECT datum, time FROM blood_pressure").fetchall()
+    existing_keys = {(d, t) for d, t in existing}
+
+    max_pos_row = conn.execute("SELECT MAX(position) FROM blood_pressure").fetchone()
+    pos = (max_pos_row[0] + 1) if max_pos_row and max_pos_row[0] is not None else 0
+
+    added, skipped = 0, 0
+    for r in rows:
+        key = (r["datum"], r["time"])
+        if key in existing_keys:
+            skipped += 1
+            continue
+        conn.execute(
+            "INSERT INTO blood_pressure (datum, time, sys, dia, position) VALUES (?,?,?,?,?)",
+            [r["datum"], r["time"], r["sys"], r["dia"], pos])
+        existing_keys.add(key)
+        pos += 1
+        added += 1
+    conn.close()
+    return added, skipped
 
 
 def db_get_bp():
